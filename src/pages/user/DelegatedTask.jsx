@@ -13,10 +13,37 @@ import {
     ChevronRight,
     ChevronsLeft,
     ChevronsRight,
-    Share2
+    Share2,
+    FileDown
 } from "lucide-react"
 
 import AdminLayout from "../../components/layout/AdminLayout"
+import { parseImageUrls } from "../../utils/taskImages"
+import { exportApprovalPdf, ExportCancelledError } from "../../utils/approvalPdfExport"
+
+// Renders labelled image links for a comma-separated image column
+const ImageLinks = ({ label, value, compact = false }) => {
+    const urls = parseImageUrls(value)
+    if (urls.length === 0) return null
+    return (
+        <div className={compact ? "flex flex-wrap items-center gap-1.5" : "flex flex-col items-center gap-1"}>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-gray-400">{label}</span>
+            <div className="flex flex-wrap justify-center gap-1.5">
+                {urls.map((url, i) => (
+                    <a
+                        key={url + i}
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-bold text-[#991B1B] bg-red-50 px-2 py-1 rounded-full hover:bg-red-100 transition-colors"
+                    >
+                        <Eye className="h-3 w-3" /> {urls.length > 1 ? i + 1 : "View"}
+                    </a>
+                ))}
+            </div>
+        </div>
+    )
+}
 
 export default function DelegatedTask() {
     const __d = new Date();
@@ -38,6 +65,16 @@ export default function DelegatedTask() {
     const [selectedTask, setSelectedTask] = useState(null)
     const [selectedRows, setSelectedRows] = useState(new Set())
     const [processingId, setProcessingId] = useState(null)
+
+    // PDF Export (admin only)
+    const isAdmin = sessionStorage.getItem("role") === "admin"
+    const MAX_EXPORT_TASKS = 300
+    const [exporting, setExporting] = useState(false)
+    const [exportProgress, setExportProgress] = useState("")
+    const exportCancelRef = useRef({ cancelled: false })
+
+    // Stop any running export if the page unmounts
+    useEffect(() => () => { exportCancelRef.current.cancelled = true }, [])
 
     // Rejection Modal State
     const [rejectModalOpen, setRejectModalOpen] = useState(false)
@@ -173,7 +210,8 @@ export default function DelegatedTask() {
         }
     }
 
-    const filteredTasks = tasks.filter(task => {
+    // Does a task match the current tabs/search/name filter, within the given due-date range?
+    const taskMatchesView = (task, rangeStart, rangeEnd) => {
         const matchesSearch = Object.values(task).some(val =>
             String(val).toLowerCase().includes(searchTerm.toLowerCase())
         )
@@ -222,15 +260,85 @@ export default function DelegatedTask() {
         if (filterName && !task.name?.toLowerCase().includes(filterName.toLowerCase()) && !task.given_by_username?.toLowerCase().includes(filterName.toLowerCase())) {
             matchesFilters = false
         }
-        if (startDate && (!task.task_start_date || task.task_start_date.substring(0, 10) < startDate)) {
+        if (rangeStart && (!task.task_start_date || task.task_start_date.substring(0, 10) < rangeStart)) {
             matchesFilters = false
         }
-        if (endDate && (!task.task_start_date || task.task_start_date.substring(0, 10) > endDate)) {
+        if (rangeEnd && (!task.task_start_date || task.task_start_date.substring(0, 10) > rangeEnd)) {
             matchesFilters = false
         }
 
         return matchesSearch && matchesTab && matchesFilters
-    })
+    }
+
+    const filteredTasks = tasks.filter(task => taskMatchesView(task, startDate, endDate))
+
+    const getTaskStatusLabel = (task) => {
+        if (task.db_status === 'Yes') return 'Completed'
+        if (task.db_status === 'pending_approval') return 'Pending Approval'
+        const dStr = task.task_start_date ? task.task_start_date.substring(0, 10) : null
+        if (dStr && dStr < todayStr) return 'Overdue'
+        return 'Pending'
+    }
+
+    const exportTabLabel = `${activeMainTab === 'delegated' ? 'Delegated Tasks' : 'Assigned Work'} - ${activeTab.charAt(0).toUpperCase() + activeTab.slice(1)}`
+
+    // Export exactly the rows visible with the current tabs, search and date filters (all pages)
+    const handleExportPdf = async () => {
+        if (exporting) return
+        const rows = [...filteredTasks]
+        if (rows.length === 0) {
+            alert("No tasks to export. Adjust the filters and try again.")
+            return
+        }
+        if (rows.length > MAX_EXPORT_TASKS) {
+            alert(`There are ${rows.length} tasks in this view. Please narrow the date range to ${MAX_EXPORT_TASKS} tasks or fewer before exporting.`)
+            return
+        }
+
+        const token = { cancelled: false }
+        exportCancelRef.current = token
+        const isCancelled = () => token.cancelled
+
+        const fmt = (d) => d.split("-").reverse().join("/")
+        const rangeText = startDate || endDate
+            ? `${startDate ? fmt(startDate) : "Beginning"} to ${endDate ? fmt(endDate) : "Today onwards"}`
+            : "All dates"
+
+        setExporting(true)
+        setExportProgress("Preparing…")
+        try {
+            const result = await exportApprovalPdf({
+                tasks: rows,
+                title: "Delegated Tasks Report",
+                meta: [
+                    ["View", exportTabLabel],
+                    ["Due date range", rangeText],
+                    ...(searchTerm ? [["Search", searchTerm]] : []),
+                    ...(filterName ? [["Name", filterName]] : []),
+                    ["Total tasks", String(rows.length)]
+                ],
+                fileName: `delegated-tasks_${activeMainTab}_${activeTab}_${startDate || "all"}_to_${endDate || "all"}.pdf`,
+                getStatus: getTaskStatusLabel,
+                startDateLabel: "Due Date",
+                isCancelled,
+                onProgress: (stage, done, total) => {
+                    if (!isCancelled()) setExportProgress(total ? `${done}/${total}` : "Preparing…")
+                }
+            })
+            if (!isCancelled() && result?.failedImages > 0) {
+                alert(`PDF downloaded, but ${result.failedImages} image(s) could not be loaded and are shown as placeholders.`)
+            }
+        } catch (err) {
+            if (err instanceof ExportCancelledError || isCancelled()) return
+            console.error("PDF export failed:", err)
+            alert(`Export failed: ${err?.message || "Unknown error"}`)
+        } finally {
+            if (exportCancelRef.current === token) {
+                setExporting(false)
+                setExportProgress("")
+            }
+        }
+    }
 
     const indexOfLastItem = currentPage * itemsPerPage
     const indexOfFirstItem = indexOfLastItem - itemsPerPage
@@ -321,6 +429,18 @@ export default function DelegatedTask() {
                                 className="w-full pl-9 pr-4 py-2 bg-gray-50 hover:bg-gray-100 focus:bg-white border-transparent focus:border-[#991B1B]/20 rounded-full text-sm transition-all focus:outline-none focus:ring-2 focus:ring-[#991B1B]/10"
                             />
                         </div>
+                        {isAdmin && (
+                            <button
+                                type="button"
+                                onClick={handleExportPdf}
+                                disabled={exporting}
+                                className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#991B1B] hover:bg-[#7f1d1d] rounded-full shadow-sm transition-colors disabled:opacity-70 disabled:cursor-wait"
+                                title={`Export ${filteredTasks.length} visible task(s) to PDF`}
+                            >
+                                {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+                                <span className="hidden sm:inline">{exporting ? `Exporting ${exportProgress}` : "Export PDF"}</span>
+                            </button>
+                        )}
                         <button
                             onClick={fetchTasks}
                             className="p-2 text-gray-400 hover:text-gray-900 transition-all hover:bg-gray-100 rounded-full"
@@ -414,7 +534,7 @@ export default function DelegatedTask() {
                                         <th className="px-6 py-4 min-w-[300px]">Task Details</th>
                                         <th className="px-6 py-4 min-w-[200px]">User Remarks</th>
                                         <th className="px-6 py-4 min-w-[200px]">Admin Remarks</th>
-                                        <th className="px-6 py-4 text-center">Attachment</th>
+                                        <th className="px-6 py-4 text-center">Images</th>
                                         <th className="px-6 py-4">Department</th>
                                     </tr>
                                 </thead>
@@ -499,10 +619,11 @@ export default function DelegatedTask() {
                                                     <p className="text-xs text-amber-700 whitespace-normal italic font-medium">{task.admin_remark || "-"}</p>
                                                 </td>
                                                 <td className="px-6 py-4 text-center">
-                                                    {task.uploaded_image ? (
-                                                        <a href={task.uploaded_image} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold text-[#991B1B] hover:underline">
-                                                            <Eye className="h-3.5 w-3.5" /> View
-                                                        </a>
+                                                    {parseImageUrls(task.before_image).length || parseImageUrls(task.uploaded_image).length ? (
+                                                        <div className="flex flex-col items-center gap-2">
+                                                            <ImageLinks label="Before" value={task.before_image} />
+                                                            <ImageLinks label="Uploaded" value={task.uploaded_image} />
+                                                        </div>
                                                     ) : <span className="text-gray-300">-</span>}
                                                 </td>
                                                 <td className="px-6 py-4">
@@ -623,11 +744,12 @@ export default function DelegatedTask() {
                                                 <span className="text-[10px] font-bold text-gray-500 bg-gray-100 py-1 px-2 rounded-lg">
                                                     {task.department}
                                                 </span>
-                                                <div className="flex items-center gap-2">
-                                                    {task.uploaded_image ? (
-                                                        <a href={task.uploaded_image} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 text-xs font-black text-[#991B1B] bg-red-50 px-3 py-1.5 rounded-full hover:bg-red-100 transition-colors">
-                                                            <Eye className="h-3.5 w-3.5" /> View
-                                                        </a>
+                                                <div className="flex flex-col items-end gap-1.5">
+                                                    {parseImageUrls(task.before_image).length || parseImageUrls(task.uploaded_image).length ? (
+                                                        <>
+                                                            <ImageLinks label="Before" value={task.before_image} compact />
+                                                            <ImageLinks label="Uploaded" value={task.uploaded_image} compact />
+                                                        </>
                                                     ) : (
                                                         <span className="text-[10px] font-bold text-gray-400 uppercase">No Proof</span>
                                                     )}
@@ -720,6 +842,7 @@ export default function DelegatedTask() {
                     </div>
                 </div>
             )}
+
         </AdminLayout>
     )
 }

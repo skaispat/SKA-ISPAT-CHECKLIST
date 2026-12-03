@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react"
 import { useNavigate } from "react-router-dom"
-import { BellRing, FileCheck, Calendar, ChevronLeft, ChevronRight, Check, AlertCircle } from "lucide-react"
+import { BellRing, FileCheck, Calendar, ChevronLeft, ChevronRight, Check, AlertCircle, ImagePlus, X } from "lucide-react"
 import AdminLayout from "../../components/layout/AdminLayout"
 import { supabase } from "../../supabase"
 import Toast from "../../components/Toast"
@@ -152,8 +152,55 @@ export default function AssignTask() {
     const [showToast, setShowToast] = useState(null)
     // Example: Sunday holiday
     const [skipDays, setSkipDays] = useState(["sun"]);
+    // Before images for one-time tasks: [{ file, preview }]
+    const [beforeImages, setBeforeImages] = useState([]);
 
     const calendarRef = useRef(null)
+
+    const handleBeforeImagesSelect = (e) => {
+        const files = Array.from(e.target.files || []).filter(f => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name));
+        if (files.length === 0) return;
+        const newItems = files.map(file => ({ file, preview: URL.createObjectURL(file) }));
+        setBeforeImages(prev => [...prev, ...newItems]);
+        e.target.value = ""; // allow re-selecting the same file
+    }
+
+    const removeBeforeImage = (index) => {
+        setBeforeImages(prev => {
+            const item = prev[index];
+            if (item) URL.revokeObjectURL(item.preview);
+            return prev.filter((_, i) => i !== index);
+        });
+    }
+
+    const clearBeforeImages = () => {
+        setBeforeImages(prev => {
+            prev.forEach(item => URL.revokeObjectURL(item.preview));
+            return [];
+        });
+    }
+
+    const uploadBeforeImages = async () => {
+        const urls = [];
+        for (let i = 0; i < beforeImages.length; i++) {
+            const { file } = beforeImages[i];
+            const fileExt = file.name.split('.').pop();
+            const fileName = `before_${Date.now()}_${i}.${fileExt}`;
+
+            const { error: uploadError } = await supabase.storage
+                .from('images')
+                .upload(fileName, file, { contentType: file.type || 'image/jpeg' });
+
+            if (uploadError) throw uploadError;
+
+            const { data: { publicUrl } } = supabase.storage
+                .from('images')
+                .getPublicUrl(fileName);
+
+            urls.push(publicUrl);
+        }
+        return urls.join(',');
+    }
 
     // Check for admin role
     useEffect(() => {
@@ -244,34 +291,11 @@ export default function AssignTask() {
         const selectedDept = rawDepartmentsData.find(d => d.dept_name === formData.department);
         if (!selectedDept) return [];
 
-        let options = doerOptions.filter(user =>
+        return doerOptions.filter(user =>
             user.dept_id === selectedDept.dept_id &&
             user.full_name !== "Abhishek Agrawal (MD)" &&
             user.full_name !== "Abhishek Agrawal"
         );
-
-        // Special case: Add Pawan Tiwari to Management/MGMT
-        const isManagement = formData.department.toUpperCase() === "MANAGEMENT" ||
-            formData.department.toUpperCase() === "MGMT";
-
-        if (isManagement) {
-            const pawan = doerOptions.find(u => u.full_name === "Pawan Tiwari");
-            // Ensure he's added if not already in the list
-            if (pawan && !options.some(u => u.full_name === "Pawan Tiwari")) {
-                options = [...options, pawan];
-            }
-        }
-
-        const isHousekeeping = formData.department.toUpperCase() === "HOUSEKEEPING";
-        if (isHousekeeping) {
-            const hari = doerOptions.find(u => u.full_name === "Hari Shankar");
-            // Ensure he's added if not already in the list
-            if (hari && !options.some(u => u.full_name === "Hari Shankar")) {
-                options = [...options, hari];
-            }
-        }
-
-        return options;
     })();
 
 
@@ -855,6 +879,7 @@ export default function AssignTask() {
             setSelectedDate(null)
             setGeneratedTasks([])
             setAccordionOpen(false)
+            clearBeforeImages()
         }
     }
 
@@ -880,13 +905,19 @@ export default function AssignTask() {
             // Map for assigner phone numbers (hardcoded as requested)
             const assignerPhoneMap = {
                 "Abhishek Agrawal (MD)": "8866666985",
-                "Pawan Tiwari": "9109164455",
+
                 "Kushal Rathod": "8007706237",
                 "Rohini Jaiswal": "9874563210"
             };
 
             // console.log("Form Data GivenBy:", formData.givenBy);
             // console.log("Form Data Frequency:", formData.frequency);
+
+            // Upload before images (one-time tasks only) and get comma-separated URLs
+            let beforeImageUrls = null;
+            if (formData.frequency === 'one-time' && beforeImages.length > 0) {
+                beforeImageUrls = await uploadBeforeImages();
+            }
 
             // Prepare all tasks data for batch insertion to Supabase
             const tasksToInsert = generatedTasks.map((task) => {
@@ -905,7 +936,7 @@ export default function AssignTask() {
 
                 // console.log(`Task Mapping - Frequency: ${task.frequency}, GivenBy: [${assignerName}], Mapped Number: ${assignerWhatsappNo}`);
 
-                return {
+                const row = {
                     timestamp: timestampIST, // Send Kolkata time with offset
                     department: task.department,
                     given_by_username: task.givenBy, // This is now the username
@@ -922,6 +953,12 @@ export default function AssignTask() {
                     location: [task.location], // Wrap in array as database type is text[]
                     status: 'pending' // Default status
                 };
+
+                if (task.frequency === 'one-time' && beforeImageUrls) {
+                    row.before_image = beforeImageUrls;
+                }
+
+                return row;
             });
 
             console.log(`Submitting ${tasksToInsert.length} tasks to Supabase:`, tasksToInsert);
@@ -950,6 +987,7 @@ export default function AssignTask() {
             setSelectedDate(null);
             setGeneratedTasks([]);
             setAccordionOpen(false);
+            clearBeforeImages();
         } catch (error) {
             console.error('Submission error:', error);
             setShowToast({ message: `Failed to assign tasks: ${error.message}`, type: "error" });
@@ -1054,7 +1092,6 @@ export default function AssignTask() {
                                         >
                                             <option value="">Select Delegator</option>
                                             <option value="Abhishek Agrawal (MD)">Abhishek Agrawal (MD)</option>
-                                            <option value="Pawan Tiwari">Pawan Tiwari</option>
                                             <option value="Kushal Rathod">Kushal Rathod</option>
                                             <option value="Rohini Jaiswal">Rohini Jaiswal</option>
                                         </select>
@@ -1225,6 +1262,41 @@ export default function AssignTask() {
                                     })}
                                 </div>
                             </div>
+
+                            {/* Before Images - only for One Time tasks */}
+                            {formData.frequency === "one-time" && (
+                                <div className="space-y-1">
+                                    <label className="block text-xs font-medium text-gray-700">
+                                        Before Images
+                                    </label>
+                                    <div className="flex flex-wrap gap-3">
+                                        {beforeImages.map((item, index) => (
+                                            <div key={item.preview} className="relative h-20 w-20 rounded-md border border-gray-200 overflow-hidden group">
+                                                <img src={item.preview} alt={`Before ${index + 1}`} className="h-full w-full object-cover" />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeBeforeImage(index)}
+                                                    className="absolute top-1 right-1 bg-white/90 hover:bg-white rounded-full p-0.5 shadow text-gray-700 hover:text-[#991B1B]"
+                                                    title="Remove image"
+                                                >
+                                                    <X className="h-3 w-3" />
+                                                </button>
+                                            </div>
+                                        ))}
+                                        <label className="h-20 w-20 flex flex-col items-center justify-center rounded-md border-2 border-dashed border-gray-300 text-gray-400 hover:border-[#991B1B] hover:text-[#991B1B] cursor-pointer transition-colors">
+                                            <ImagePlus className="h-5 w-5" />
+                                            <span className="text-[10px] mt-1 font-medium">Add</span>
+                                            <input
+                                                type="file"
+                                                accept="image/*"
+                                                multiple
+                                                onChange={handleBeforeImagesSelect}
+                                                className="hidden"
+                                            />
+                                        </label>
+                                    </div>
+                                </div>
+                            )}
 
                             {/* Row 3: Description and Options - Split Layout */}
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

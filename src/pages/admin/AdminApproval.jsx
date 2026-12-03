@@ -1,7 +1,9 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { supabase } from "../../supabase"
 import AdminLayout from "../../components/layout/AdminLayout"
+import { exportApprovalPdf, ExportCancelledError } from "../../utils/approvalPdfExport"
 import {
+    FileDown,
     CheckCircle2,
     XCircle,
     Eye,
@@ -30,10 +32,77 @@ export default function AdminApproval() {
     const [activeTab, setActiveTab] = useState("pending")
     const [filterDept, setFilterDept] = useState("all")
     const [filterStaff, setFilterStaff] = useState("all")
+    // Submission date range (YYYY-MM-DD, IST); applied server-side
+    const [startDate, setStartDate] = useState("")
+    const [endDate, setEndDate] = useState("")
+    const fetchIdRef = useRef(0)
 
     // Pagination
     const [currentPage, setCurrentPage] = useState(1)
     const itemsPerPage = 10
+
+    // PDF Export: exports exactly the rows visible with the current tab and filters (all pages)
+    const MAX_EXPORT_TASKS = 300
+    const [exporting, setExporting] = useState(false)
+    const [exportProgress, setExportProgress] = useState("")
+    const exportCancelRef = useRef({ cancelled: false })
+    const tabLabel = activeTab === "pending" ? "Pending Approval" : activeTab.charAt(0).toUpperCase() + activeTab.slice(1)
+
+    // Stop any running export if the page unmounts
+    useEffect(() => () => { exportCancelRef.current.cancelled = true }, [])
+
+    const handleExportPdf = async () => {
+        if (exporting) return
+        const rows = [...filteredTasks]
+        if (rows.length === 0) {
+            alert("No tasks to export. Adjust the filters and try again.")
+            return
+        }
+        if (rows.length > MAX_EXPORT_TASKS) {
+            alert(`There are ${rows.length} tasks in this view. Please narrow the filters to ${MAX_EXPORT_TASKS} tasks or fewer before exporting.`)
+            return
+        }
+
+        const token = { cancelled: false }
+        exportCancelRef.current = token
+        const isCancelled = () => token.cancelled
+
+        setExporting(true)
+        setExportProgress("Preparing…")
+        try {
+            const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
+            const result = await exportApprovalPdf({
+                tasks: rows,
+                title: "Admin Approval Report",
+                meta: [
+                    ["Status", tabLabel],
+                    ...(startDate || endDate ? [["Submission date range", `${startDate ? formatDate(startDate) : "Beginning"} to ${endDate ? formatDate(endDate) : "Today"}`]] : []),
+                    ...(filterDept !== "all" ? [["Department", filterDept]] : []),
+                    ...(filterStaff !== "all" ? [["Staff", filterStaff]] : []),
+                    ["Total tasks", String(rows.length)]
+                ],
+                fileName: startDate || endDate
+                    ? `admin-approval_${activeTab}_${startDate || "start"}_to_${endDate || today}.pdf`
+                    : `admin-approval_${activeTab}_${today}.pdf`,
+                isCancelled,
+                onProgress: (stage, done, total) => {
+                    if (!isCancelled()) setExportProgress(total ? `${done}/${total}` : "Preparing…")
+                }
+            })
+            if (!isCancelled() && result?.failedImages > 0) {
+                alert(`PDF downloaded, but ${result.failedImages} image(s) could not be loaded and are shown as placeholders.`)
+            }
+        } catch (err) {
+            if (err instanceof ExportCancelledError || isCancelled()) return
+            console.error("PDF export failed:", err)
+            alert(`Export failed: ${err?.message || "Unknown error"}`)
+        } finally {
+            if (exportCancelRef.current === token) {
+                setExporting(false)
+                setExportProgress("")
+            }
+        }
+    }
 
     useEffect(() => {
         setFilterDept("all")
@@ -46,10 +115,17 @@ export default function AdminApproval() {
     }, [filterDept, filterStaff])
 
     useEffect(() => {
+        // Ignore an incomplete range (e.g. From picked but To still invalid)
+        if (startDate && endDate && startDate > endDate) return
         fetchTasks()
-    }, [activeTab])
+    }, [activeTab, startDate, endDate])
+
+    useEffect(() => {
+        setCurrentPage(1)
+    }, [startDate, endDate])
 
     const fetchTasks = async () => {
+        const fetchId = ++fetchIdRef.current // ignore responses from older requests
         try {
             setLoading(true)
             let query = supabase
@@ -57,10 +133,16 @@ export default function AdminApproval() {
                 .select("*")
                 .neq("freq", "one-time")
 
+            // Submission date range: IST day boundaries converted to UTC
+            if (startDate) query = query.gte("actual", new Date(`${startDate}T00:00:00+05:30`).toISOString())
+            if (endDate) query = query.lte("actual", new Date(`${endDate}T23:59:59.999+05:30`).toISOString())
+            const hasDateRange = !!(startDate || endDate)
+
             if (activeTab === 'pending') {
                 query = query.eq("status", "pending_approval")
             } else if (activeTab === 'approved') {
-                query = query.eq("status", "Yes").limit(50) // Limit to recent 50 to avoid fetch overload
+                // Without a date range, only the recent 50 to avoid fetch overload
+                query = query.eq("status", "Yes").limit(hasDateRange ? 1000 : 50)
             } else if (activeTab === 'rejected') {
                 query = query.eq("status", "rejected")
             }
@@ -68,11 +150,12 @@ export default function AdminApproval() {
             const { data, error } = await query.order("actual", { ascending: false })
 
             if (error) throw error
+            if (fetchId !== fetchIdRef.current) return
             setTasks(data || [])
         } catch (error) {
-            console.error("Error fetching tasks:", error)
+            if (fetchId === fetchIdRef.current) console.error("Error fetching tasks:", error)
         } finally {
-            setLoading(false)
+            if (fetchId === fetchIdRef.current) setLoading(false)
         }
     }
 
@@ -641,14 +724,61 @@ export default function AdminApproval() {
             <div className="max-w-7xl mx-auto space-y-8 animate-in fade-in duration-500">
 
                 {/* Header */}
-                <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-gray-900 flex items-center gap-3">
-                        <FileCheck className="h-8 w-8 text-[#991B1B]" />
-                        Admin Approval
-                    </h1>
-                    <p className="text-gray-500 mt-1">
-                        Review tasks completed by users.
-                    </p>
+                <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+                    <div>
+                        <h1 className="text-2xl font-bold tracking-tight text-gray-900 flex items-center gap-3">
+                            <FileCheck className="h-8 w-8 text-[#991B1B]" />
+                            Admin Approval
+                        </h1>
+                        <p className="text-gray-500 mt-1">
+                            Review tasks completed by users.
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                    {/* Submission date range filter */}
+                    <div className="flex items-center gap-2 bg-white rounded-lg border border-gray-200 shadow-sm px-2 py-1.5">
+                        <Calendar className="h-4 w-4 text-gray-400 shrink-0" />
+                        <input
+                            type="date"
+                            value={startDate}
+                            max={endDate || undefined}
+                            onChange={(e) => setStartDate(e.target.value)}
+                            aria-label="From date"
+                            title="Submitted from"
+                            className="text-sm text-gray-700 bg-transparent outline-none w-[8.5rem]"
+                        />
+                        <span className="text-xs text-gray-400">to</span>
+                        <input
+                            type="date"
+                            value={endDate}
+                            min={startDate || undefined}
+                            onChange={(e) => setEndDate(e.target.value)}
+                            aria-label="To date"
+                            title="Submitted to"
+                            className="text-sm text-gray-700 bg-transparent outline-none w-[8.5rem]"
+                        />
+                        {(startDate || endDate) && (
+                            <button
+                                type="button"
+                                onClick={() => { setStartDate(""); setEndDate("") }}
+                                className="p-1 text-gray-400 hover:text-[#991B1B] hover:bg-red-50 rounded transition-colors"
+                                title="Clear date range"
+                            >
+                                <XCircle className="h-4 w-4" />
+                            </button>
+                        )}
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleExportPdf}
+                        disabled={exporting || loading}
+                        title={`Export ${filteredTasks.length} visible task(s) to PDF`}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#991B1B] hover:bg-[#7f1d1d] rounded-lg shadow-sm transition-colors disabled:opacity-70 disabled:cursor-wait"
+                    >
+                        {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+                        {exporting ? `Exporting ${exportProgress}` : "Export PDF"}
+                    </button>
+                    </div>
                 </div>
 
                 {/* Unified Toolbar: Tabs & Filters */}
