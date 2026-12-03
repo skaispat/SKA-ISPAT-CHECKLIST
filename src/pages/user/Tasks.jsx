@@ -110,25 +110,25 @@ export default function UserTasks() {
     setTimeout(() => setToast({ show: false, message: "", type: "" }), 3000)
   }
 
+  const parseLocalDoDate = (dateStr) => {
+    if (!dateStr) return null;
+    const raw = String(dateStr).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      const [y, m, d] = raw.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
+    if (raw.includes('T')) {
+      const d = new Date(raw);
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    }
+    return new Date(raw);
+  }
+
   // Filter Logic
   const filteredTasks = tasks.filter(task => {
     // 1. Exclude future tasks (Upcoming)
     const today = new Date()
     today.setHours(0, 0, 0, 0)
-
-    const parseLocalDoDate = (dateStr) => {
-      if (!dateStr) return null;
-      if (dateStr.includes('T')) {
-        const d = new Date(dateStr)
-        return new Date(d.getFullYear(), d.getMonth(), d.getDate())
-      }
-      const parts = dateStr.split('-')
-      if (parts.length === 3) {
-        const [y, m, d] = parts.map(Number)
-        return new Date(y, m - 1, d)
-      }
-      return new Date(dateStr)
-    }
 
     const taskDate = parseLocalDoDate(task.task_start_date)
     if (taskDate && taskDate > today) return false
@@ -283,7 +283,9 @@ export default function UserTasks() {
 
   const formatDate = (dateString) => {
     if (!dateString) return "N/A"
-    return new Date(dateString).toLocaleDateString("en-GB", {
+    const parsed = parseLocalDoDate(dateString)
+    if (!parsed || isNaN(parsed.getTime())) return "N/A"
+    return parsed.toLocaleDateString("en-GB", {
       day: "2-digit",
       month: "short",
       year: "numeric"
@@ -315,11 +317,11 @@ export default function UserTasks() {
       )
     }
 
-    const dueDate = new Date(task.task_start_date)
+    const dueDate = parseLocalDoDate(task.target_date || task.task_start_date)
     const today = new Date()
     today.setHours(0, 0, 0, 0)
 
-    if (dueDate < today) {
+    if (dueDate && dueDate < today) {
       return (
         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800 border border-red-200">
           <AlertCircle className="w-3 h-3" /> Overdue
@@ -454,6 +456,7 @@ export default function UserTasks() {
                           <th className="px-6 py-3 w-[150px]">Status</th>
                           <th className="px-6 py-3">Task Details</th>
                           <th className="px-6 py-3 w-[150px]">Due Date</th>
+                          <th className="px-6 py-3 w-[150px]">Target Date</th>
                           <th className="px-6 py-3 w-[150px]">Dept</th>
                           <th className="px-6 py-3 w-[150px]">Assigned By</th>
                           <th className="px-6 py-3 w-[120px] text-right">Action</th>
@@ -508,6 +511,9 @@ export default function UserTasks() {
                             </td>
                             <td className="px-6 py-4 align-top whitespace-nowrap text-gray-600 font-medium">
                               {formatDate(task.task_start_date)}
+                            </td>
+                            <td className="px-6 py-4 align-top whitespace-nowrap text-gray-600 font-medium">
+                              {task.target_date ? formatDate(task.target_date) : "-"}
                             </td>
                             <td className="px-6 py-4 align-top whitespace-nowrap text-gray-600">
                               {task.department}
@@ -582,6 +588,11 @@ export default function UserTasks() {
                             <CalendarIcon className="w-3 h-3" />
                             <span>{formatDate(task.task_start_date)}</span>
                           </div>
+                          {task.target_date && (
+                            <div className="flex items-center gap-1">
+                              <span className="font-medium text-gray-700">Target:</span> {formatDate(task.target_date)}
+                            </div>
+                          )}
                           <div className="flex items-center gap-1">
                             <span className="font-medium text-gray-700">From:</span> {task.given_by_username}
                           </div>

@@ -6,8 +6,8 @@ import { supabase } from "../../supabase"
 import Toast from "../../components/Toast"
 
 // Calendar Component
-const CalendarComponent = ({ date, onChange, onClose }) => {
-    const [currentMonth, setCurrentMonth] = useState(new Date())
+const CalendarComponent = ({ date, onChange, onClose, minDate = null }) => {
+    const [currentMonth, setCurrentMonth] = useState(date || minDate || new Date())
 
     const getDaysInMonth = (year, month) => {
         return new Date(year, month + 1, 0).getDate()
@@ -27,6 +27,9 @@ const CalendarComponent = ({ date, onChange, onClose }) => {
         const days = []
         const daysInMonth = getDaysInMonth(currentMonth.getFullYear(), currentMonth.getMonth())
         const firstDayOfMonth = getFirstDayOfMonth(currentMonth.getFullYear(), currentMonth.getMonth())
+        const minDateMidnight = minDate
+            ? new Date(minDate.getFullYear(), minDate.getMonth(), minDate.getDate())
+            : null
 
         // Add empty cells for days before the first day of the month
         for (let i = 0; i < firstDayOfMonth; i++) {
@@ -35,6 +38,9 @@ const CalendarComponent = ({ date, onChange, onClose }) => {
 
         // Add cells for each day of the month
         for (let day = 1; day <= daysInMonth; day++) {
+            const cellDate = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day)
+            const isDisabled = minDateMidnight ? cellDate < minDateMidnight : false
+
             const isSelected =
                 date &&
                 date.getDate() === day &&
@@ -50,13 +56,16 @@ const CalendarComponent = ({ date, onChange, onClose }) => {
                 <button
                     key={day}
                     type="button"
-                    onClick={() => handleDateClick(day)}
+                    disabled={isDisabled}
+                    onClick={() => !isDisabled && handleDateClick(day)}
                     className={`h-9 w-9 rounded-full flex items-center justify-center text-sm font-medium transition-all duration-200 
-            ${isSelected
-                            ? "bg-[#991B1B] text-white shadow-md shadow-red-200"
-                            : isToday
-                                ? "text-[#991B1B] bg-red-50 font-bold"
-                                : "hover:bg-gray-100 text-gray-700"
+            ${isDisabled
+                            ? "text-gray-300 cursor-not-allowed"
+                            : isSelected
+                                ? "bg-[#991B1B] text-white shadow-md shadow-red-200"
+                                : isToday
+                                    ? "text-[#991B1B] bg-red-50 font-bold"
+                                    : "hover:bg-gray-100 text-gray-700"
                         }`}
                 >
                     {day}
@@ -140,9 +149,11 @@ const getWeekdayKeyFromDDMMYYYY = (dateStr) => {
 export default function AssignTask() {
     const navigate = useNavigate()
     const [date, setSelectedDate] = useState(null)
+    const [targetDate, setTargetDate] = useState(null)
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [generatedTasks, setGeneratedTasks] = useState([])
     const [showCalendar, setShowCalendar] = useState(false)
+    const [showTargetCalendar, setShowTargetCalendar] = useState(false)
     const [accordionOpen, setAccordionOpen] = useState(false)
     const [workingDays, setWorkingDays] = useState([]) // Store working days
     const [isWorkingDaysTableMissing, setIsWorkingDaysTableMissing] = useState(
@@ -156,6 +167,7 @@ export default function AssignTask() {
     const [beforeImages, setBeforeImages] = useState([]);
 
     const calendarRef = useRef(null)
+    const targetCalendarRef = useRef(null)
 
     const handleBeforeImagesSelect = (e) => {
         const files = Array.from(e.target.files || []).filter(f => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name));
@@ -217,16 +229,19 @@ export default function AssignTask() {
             if (calendarRef.current && !calendarRef.current.contains(event.target)) {
                 setShowCalendar(false)
             }
+            if (targetCalendarRef.current && !targetCalendarRef.current.contains(event.target)) {
+                setShowTargetCalendar(false)
+            }
         }
 
-        if (showCalendar) {
+        if (showCalendar || showTargetCalendar) {
             document.addEventListener("mousedown", handleClickOutside)
         }
 
         return () => {
             document.removeEventListener("mousedown", handleClickOutside)
         }
-    }, [showCalendar])
+    }, [showCalendar, showTargetCalendar])
 
     // Add new state variables for dropdown options
     const [departmentOptions, setDepartmentOptions] = useState([])
@@ -261,6 +276,11 @@ export default function AssignTask() {
     const handleChange = (e) => {
         const { name, value } = e.target
         setFormData(prev => ({ ...prev, [name]: value }))
+
+        if (name === "frequency" && value !== "one-time") {
+            setTargetDate(null);
+            setShowTargetCalendar(false);
+        }
 
         // Handle splitting locations for HOUSEKEEPING
         if (name === "department") {
@@ -507,6 +527,18 @@ export default function AssignTask() {
             return;
         }
 
+        if (formData.frequency === "one-time" && targetDate) {
+            const startNorm = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+            const targetNorm = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
+            if (targetNorm < startNorm) {
+                const msg = "Target date cannot be before start date.";
+                setGeneratedTasks([]);
+                if (!isAuto) alert(msg);
+                else setGenerationError(msg);
+                return;
+            }
+        }
+
         // --- Handling End of Week (Month Selection) ---
         if (formData.frequency.startsWith("end-of-")) {
             // For End of Week, date is just a Date object pointing to the selected month/year
@@ -644,6 +676,7 @@ export default function AssignTask() {
         if (formData.frequency === "one-time") {
             // Generate 1 task
             const taskDateStr = futureDates[startIndex];
+            const formattedTargetDate = targetDate ? formatDateToDDMMYYYY(targetDate) : null;
             tasks.push({
                 title: formData.title,
                 description: formData.description,
@@ -651,6 +684,7 @@ export default function AssignTask() {
                 givenBy: formData.givenBy,
                 doer: formData.doer,
                 dueDate: taskDateStr,
+                targetDate: formattedTargetDate,
                 status: "pending",
                 frequency: formData.frequency,
                 enableReminders: formData.enableReminders,
@@ -860,7 +894,7 @@ export default function AssignTask() {
         }, 500); // 500ms debounce
 
         return () => clearTimeout(timer);
-    }, [date, formData, workingDays]);
+    }, [date, targetDate, formData, workingDays]);
 
     // Update handleSubmit function to handle one-time tasks differently
     const handleCancel = () => {
@@ -877,6 +911,8 @@ export default function AssignTask() {
                 requireAttachment: false,
             })
             setSelectedDate(null)
+            setTargetDate(null)
+            setShowTargetCalendar(false)
             setGeneratedTasks([])
             setAccordionOpen(false)
             clearBeforeImages()
@@ -954,8 +990,14 @@ export default function AssignTask() {
                     status: 'pending' // Default status
                 };
 
-                if (task.frequency === 'one-time' && beforeImageUrls) {
-                    row.before_image = beforeImageUrls;
+                if (task.frequency === 'one-time') {
+                    if (beforeImageUrls) {
+                        row.before_image = beforeImageUrls;
+                    }
+                    if (task.targetDate) {
+                        const [tDay, tMonth, tYear] = task.targetDate.split('/');
+                        row.target_date = `${tYear}-${tMonth}-${tDay}`;
+                    }
                 }
 
                 return row;
@@ -985,6 +1027,8 @@ export default function AssignTask() {
                 requireAttachment: false,
             });
             setSelectedDate(null);
+            setTargetDate(null);
+            setShowTargetCalendar(false);
             setGeneratedTasks([]);
             setAccordionOpen(false);
             clearBeforeImages();
@@ -1173,7 +1217,14 @@ export default function AssignTask() {
                                                     <div ref={calendarRef} className="absolute z-10 mt-2 right-0">
                                                         <CalendarComponent
                                                             date={date}
-                                                            onChange={setSelectedDate}
+                                                            onChange={(newDate) => {
+                                                                setSelectedDate(newDate);
+                                                                if (targetDate && newDate) {
+                                                                    const s = new Date(newDate.getFullYear(), newDate.getMonth(), newDate.getDate());
+                                                                    const t = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
+                                                                    if (t < s) setTargetDate(null);
+                                                                }
+                                                            }}
                                                             onClose={() => setShowCalendar(false)}
                                                         />
                                                     </div>
@@ -1184,9 +1235,9 @@ export default function AssignTask() {
                                 </div>
                             </div>
 
-                            {/* Row 2: Title and Frequency - Frequency moved here */}
+                            {/* Row 2: Title, Frequency, and Target Date (for one-time) */}
                             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                                <div className="md:col-span-3 space-y-1">
+                                <div className={`${formData.frequency === "one-time" ? "md:col-span-2" : "md:col-span-3"} space-y-1`}>
                                     <label htmlFor="title" className="block text-xs font-medium text-gray-700">
                                         Task Title <span className="text-red-500">*</span>
                                     </label>
@@ -1226,6 +1277,60 @@ export default function AssignTask() {
                                         </div>
                                     </div>
                                 </div>
+
+                                {/* Target Date Picker - only for One Time tasks */}
+                                {formData.frequency === "one-time" && (
+                                    <div className="space-y-1 animate-in fade-in slide-in-from-left-2 duration-300">
+                                        <label className="block text-xs font-medium text-gray-700">
+                                            Target Date
+                                        </label>
+                                        <div className="relative">
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowTargetCalendar(!showTargetCalendar)}
+                                                className="w-full flex items-center justify-between rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 hover:bg-gray-50 focus:border-[#991B1B] focus:outline-none focus:ring-1 focus:ring-[#991B1B] transition-all"
+                                            >
+                                                <span className={`truncate ${targetDate ? "text-gray-900" : "text-gray-400"}`}>
+                                                    {getFormattedDate(targetDate)}
+                                                </span>
+                                                <div className="flex items-center gap-1 flex-shrink-0 ml-2">
+                                                    {targetDate && (
+                                                        <span
+                                                            role="button"
+                                                            tabIndex={0}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setTargetDate(null);
+                                                            }}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === "Enter" || e.key === " ") {
+                                                                    e.stopPropagation();
+                                                                    setTargetDate(null);
+                                                                }
+                                                            }}
+                                                            className="text-gray-400 hover:text-[#991B1B] rounded-full p-0.5"
+                                                            title="Clear target date"
+                                                        >
+                                                            <X className="h-3.5 w-3.5" />
+                                                        </span>
+                                                    )}
+                                                    <Calendar className="h-4 w-4 text-gray-400" />
+                                                </div>
+                                            </button>
+
+                                            {showTargetCalendar && (
+                                                <div ref={targetCalendarRef} className="absolute z-20 mt-2 right-0">
+                                                    <CalendarComponent
+                                                        date={targetDate}
+                                                        minDate={date}
+                                                        onChange={setTargetDate}
+                                                        onClose={() => setShowTargetCalendar(false)}
+                                                    />
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
                             </div>
 
                             {/* Skip Days */}
@@ -1372,7 +1477,10 @@ export default function AssignTask() {
                                                 <div key={index} className="flex items-center justify-between p-2 rounded border border-gray-100 bg-white hover:border-gray-200 transition-colors">
                                                     <div className="flex-1 min-w-0 mr-2">
                                                         <p className="font-medium text-gray-900 text-xs truncate">{task.title}</p>
-                                                        <p className="text-[10px] text-gray-500">Due: {task.dueDate}</p>
+                                                        <p className="text-[10px] text-gray-500">
+                                                            Due: {task.dueDate}
+                                                            {task.targetDate ? ` • Target: ${task.targetDate}` : ""}
+                                                        </p>
                                                     </div>
                                                     <div className="flex space-x-1 flex-shrink-0">
                                                         {task.enableReminders && (
@@ -1407,6 +1515,7 @@ export default function AssignTask() {
                                 !formData.enableReminders ||
                                 formData.requireAttachment ||
                                 date ||
+                                targetDate ||
                                 generatedTasks.length > 0) && (
                                     <button
                                         type="button"

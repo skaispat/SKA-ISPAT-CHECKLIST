@@ -735,49 +735,49 @@ export default function AdminApproval() {
                         </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                    {/* Submission date range filter */}
-                    <div className="flex items-center gap-2 bg-white rounded-lg border border-gray-200 shadow-sm px-2 py-1.5">
-                        <Calendar className="h-4 w-4 text-gray-400 shrink-0" />
-                        <input
-                            type="date"
-                            value={startDate}
-                            max={endDate || undefined}
-                            onChange={(e) => setStartDate(e.target.value)}
-                            aria-label="From date"
-                            title="Submitted from"
-                            className="text-sm text-gray-700 bg-transparent outline-none w-[8.5rem]"
-                        />
-                        <span className="text-xs text-gray-400">to</span>
-                        <input
-                            type="date"
-                            value={endDate}
-                            min={startDate || undefined}
-                            onChange={(e) => setEndDate(e.target.value)}
-                            aria-label="To date"
-                            title="Submitted to"
-                            className="text-sm text-gray-700 bg-transparent outline-none w-[8.5rem]"
-                        />
-                        {(startDate || endDate) && (
-                            <button
-                                type="button"
-                                onClick={() => { setStartDate(""); setEndDate("") }}
-                                className="p-1 text-gray-400 hover:text-[#991B1B] hover:bg-red-50 rounded transition-colors"
-                                title="Clear date range"
-                            >
-                                <XCircle className="h-4 w-4" />
-                            </button>
-                        )}
-                    </div>
-                    <button
-                        type="button"
-                        onClick={handleExportPdf}
-                        disabled={exporting || loading}
-                        title={`Export ${filteredTasks.length} visible task(s) to PDF`}
-                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#991B1B] hover:bg-[#7f1d1d] rounded-lg shadow-sm transition-colors disabled:opacity-70 disabled:cursor-wait"
-                    >
-                        {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
-                        {exporting ? `Exporting ${exportProgress}` : "Export PDF"}
-                    </button>
+                        {/* Submission date range filter */}
+                        <div className="flex items-center gap-2 bg-white rounded-lg border border-gray-200 shadow-sm px-2 py-1.5">
+                            <Calendar className="h-4 w-4 text-gray-400 shrink-0" />
+                            <input
+                                type="date"
+                                value={startDate}
+                                max={endDate || undefined}
+                                onChange={(e) => setStartDate(e.target.value)}
+                                aria-label="From date"
+                                title="Submitted from"
+                                className="text-sm text-gray-700 bg-transparent outline-none w-[8.5rem]"
+                            />
+                            <span className="text-xs text-gray-400">to</span>
+                            <input
+                                type="date"
+                                value={endDate}
+                                min={startDate || undefined}
+                                onChange={(e) => setEndDate(e.target.value)}
+                                aria-label="To date"
+                                title="Submitted to"
+                                className="text-sm text-gray-700 bg-transparent outline-none w-[8.5rem]"
+                            />
+                            {(startDate || endDate) && (
+                                <button
+                                    type="button"
+                                    onClick={() => { setStartDate(""); setEndDate("") }}
+                                    className="p-1 text-gray-400 hover:text-[#991B1B] hover:bg-red-50 rounded transition-colors"
+                                    title="Clear date range"
+                                >
+                                    <XCircle className="h-4 w-4" />
+                                </button>
+                            )}
+                        </div>
+                        <button
+                            type="button"
+                            onClick={handleExportPdf}
+                            disabled={exporting || loading}
+                            title={`Export ${filteredTasks.length} visible task(s) to PDF`}
+                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#991B1B] hover:bg-[#7f1d1d] rounded-lg shadow-sm transition-colors disabled:opacity-70 disabled:cursor-wait"
+                        >
+                            {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+                            {exporting ? `Exporting ${exportProgress}` : "Export PDF"}
+                        </button>
                     </div>
                 </div>
 
@@ -908,9 +908,16 @@ export default function AdminApproval() {
                                                 {task.location}
                                             </td>
                                             <td className="px-6 py-4 align-top whitespace-nowrap text-gray-600">
-                                                <div className="flex items-center gap-1.5">
-                                                    <Calendar className="w-3.5 h-3.5 text-gray-400" />
-                                                    {formatDate(task.task_start_date)}
+                                                <div className="flex flex-col gap-1">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <Calendar className="w-3.5 h-3.5 text-gray-400" />
+                                                        {formatDate(task.task_start_date)}
+                                                    </div>
+                                                    {task.target_date && (
+                                                        <div className="text-xs text-[#991B1B] font-medium">
+                                                            Target: {formatDate(task.target_date)}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </td>
                                             <td className="px-6 py-4 align-top whitespace-nowrap text-gray-600">
@@ -1039,6 +1046,11 @@ export default function AdminApproval() {
                                             <Calendar size={12} />
                                             <span>{formatDate(task.actual)}</span>
                                         </div>
+                                        {task.target_date && (
+                                            <div className="flex items-center gap-1 text-[#991B1B] font-medium">
+                                                <span>Target:</span> {formatDate(task.target_date)}
+                                            </div>
+                                        )}
                                     </div>
 
                                     {task.uploaded_image && (

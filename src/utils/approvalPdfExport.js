@@ -301,7 +301,7 @@ const drawImageLine = (doc, cell, { label, urls }, imageMap) => {
  * @param {(task: object) => string} [opts.getStatus]  when given, adds a Status column
  * @param {string} [opts.startDateLabel]
  */
-export const exportApprovalPdf = async ({ tasks, title, meta = [], fileName, isCancelled = () => false, onProgress, getStatus, startDateLabel = "Start Date" }) => {
+export const exportApprovalPdf = async ({ tasks, title, meta = [], fileName, isCancelled = () => false, onProgress, getStatus, startDateLabel = "Start Date", includeTargetDate = false }) => {
     onProgress?.("Loading PDF engine…")
     const [{ jsPDF }, { default: autoTable }] = await Promise.all([
         import("jspdf"),
@@ -356,15 +356,19 @@ export const exportApprovalPdf = async ({ tasks, title, meta = [], fileName, isC
 
     // Column layout (landscape A4 usable width = 277mm). Images get their own full-width row below each task.
     const hasStatus = typeof getStatus === "function"
+    const hasTarget = includeTargetDate || rows.some(r => !!r.task?.target_date)
+    const taskWidth = (hasStatus ? 84 : 102) - (hasTarget ? 12 : 0)
+    const remarksWidth = 63 - (hasTarget ? 8 : 0)
     const columns = [
         { key: "idx", header: "#", width: 8 },
-        { key: "task", header: "Task", width: hasStatus ? 84 : 102 },
+        { key: "task", header: "Task", width: taskWidth },
         { key: "user", header: "User / Doer", width: 28 },
         { key: "dept", header: "Department / Area", width: 30 },
         ...(hasStatus ? [{ key: "status", header: "Status", width: 18 }] : []),
         { key: "start", header: startDateLabel, width: 20 },
+        ...(hasTarget ? [{ key: "target", header: "Target Date", width: 20 }] : []),
         { key: "submitted", header: "Submitted", width: 26 },
-        { key: "remarks", header: "Remarks", width: 63 }
+        { key: "remarks", header: "Remarks", width: remarksWidth }
     ]
     const tableWidth = columns.reduce((sum, c) => sum + c.width, 0)
     const perLine = thumbsPerRow(tableWidth)
@@ -384,6 +388,7 @@ export const exportApprovalPdf = async ({ tasks, title, meta = [], fileName, isC
             dept: [t.department, location ? `Area: ${location}` : ""].filter(Boolean).join("\n") || "-",
             status: hasStatus ? (getStatus(t) || "-") : "",
             start: formatDateIST(t.task_start_date, false),
+            target: formatDateIST(t.target_date, false),
             submitted: formatDateIST(t.actual, true),
             remarks
         }

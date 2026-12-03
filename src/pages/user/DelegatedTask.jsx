@@ -14,7 +14,9 @@ import {
     ChevronsLeft,
     ChevronsRight,
     Share2,
-    FileDown
+    FileDown,
+    Pencil,
+    Check
 } from "lucide-react"
 
 import AdminLayout from "../../components/layout/AdminLayout"
@@ -80,6 +82,10 @@ export default function DelegatedTask() {
     const [rejectModalOpen, setRejectModalOpen] = useState(false)
     const [selectedTaskToReject, setSelectedTaskToReject] = useState(null)
     const [rejectionReason, setRejectionReason] = useState("")
+
+    // Inline Target Date Editing State
+    const [editingTargetId, setEditingTargetId] = useState(null)
+    const [editingTargetDate, setEditingTargetDate] = useState("")
 
     // Pagination
     const [currentPage, setCurrentPage] = useState(1)
@@ -210,6 +216,49 @@ export default function DelegatedTask() {
         }
     }
 
+    const canEditTargetDate = (task) => {
+        if (task.freq !== "one-time" || task.db_status === "Yes") return false
+        if (currentUser.username === "admin") return true
+        return task.given_by_username === currentUser.username || task.given_by_username === currentUser.fullName
+    }
+
+    const handleStartEditTargetDate = (task) => {
+        setEditingTargetId(task.task_id)
+        setEditingTargetDate(task.target_date ? task.target_date.substring(0, 10) : "")
+    }
+
+    const handleSaveTargetDate = async (task) => {
+        const nextTargetDate = editingTargetDate || null
+        const startStr = task.task_start_date ? task.task_start_date.substring(0, 10) : null
+        if (nextTargetDate && startStr && nextTargetDate < startStr) {
+            alert("Target date cannot be before start date.")
+            return
+        }
+
+        try {
+            setProcessingId(task.task_id)
+            const { error } = await supabase
+                .from("master_tasks")
+                .update({ target_date: nextTargetDate })
+                .eq("task_id", task.task_id)
+
+            if (error) throw error
+
+            setTasks(prev => prev.map(t =>
+                t.task_id === task.task_id ? { ...t, target_date: nextTargetDate } : t
+            ))
+            setEditingTargetId(null)
+            setEditingTargetDate("")
+        } catch (error) {
+            console.error("Error updating target date:", error)
+            alert("Failed to update target date. Please try again.")
+        } finally {
+            setProcessingId(null)
+        }
+    }
+
+    const getEffectiveDueDateStr = (task) => (task.target_date || task.task_start_date)?.substring(0, 10) || null
+
     // Does a task match the current tabs/search/name filter, within the given due-date range?
     const taskMatchesView = (task, rangeStart, rangeEnd) => {
         const matchesSearch = Object.values(task).some(val =>
@@ -217,6 +266,7 @@ export default function DelegatedTask() {
         )
 
         const taskDateStr = task.task_start_date ? task.task_start_date.substring(0, 10) : null
+        const effectiveDueStr = getEffectiveDueDateStr(task)
         const isCompletedOnly = task.db_status === 'Yes'
         const isNotCompleted = task.db_status !== 'Yes'
 
@@ -244,16 +294,20 @@ export default function DelegatedTask() {
             matchesTab = isCompletedOnly
         } else if (activeTab === 'pending') {
             // Pending tab: Show all tasks that are not yet marked as 'Yes'
-            // SPECIAL RULE: If assigned by Abhishek MD, only show TODAY's pending tasks
+            // SPECIAL RULE: If assigned by Abhishek MD, only show TODAY's pending tasks (or tasks within their target window)
             const isFromMD = task.given_by_username === 'Abhishek Agrawal (MD)'
             if (isFromMD) {
-                matchesTab = (isNotCompleted || task.db_status === 'pending_approval') && taskDateStr === todayStr
+                const targetStr = task.target_date ? task.target_date.substring(0, 10) : null
+                const isDueWindow = targetStr
+                    ? (!taskDateStr || taskDateStr <= todayStr) && targetStr >= todayStr
+                    : taskDateStr === todayStr
+                matchesTab = (isNotCompleted || task.db_status === 'pending_approval') && isDueWindow
             } else {
                 matchesTab = isNotCompleted || task.db_status === 'pending_approval'
             }
         } else if (activeTab === 'overdue') {
-            // Overdue tab: tasks that are NOT completed AND NOT pending_approval AND are past due
-            matchesTab = isNotCompleted && task.db_status !== 'pending_approval' && taskDateStr && taskDateStr < todayStr
+            // Overdue tab: tasks that are NOT completed AND NOT pending_approval AND are past due (target_date if set, else task_start_date)
+            matchesTab = isNotCompleted && task.db_status !== 'pending_approval' && effectiveDueStr && effectiveDueStr < todayStr
         }
 
         let matchesFilters = true
@@ -275,7 +329,7 @@ export default function DelegatedTask() {
     const getTaskStatusLabel = (task) => {
         if (task.db_status === 'Yes') return 'Completed'
         if (task.db_status === 'pending_approval') return 'Pending Approval'
-        const dStr = task.task_start_date ? task.task_start_date.substring(0, 10) : null
+        const dStr = getEffectiveDueDateStr(task)
         if (dStr && dStr < todayStr) return 'Overdue'
         return 'Pending'
     }
@@ -320,6 +374,7 @@ export default function DelegatedTask() {
                 fileName: `delegated-tasks_${activeMainTab}_${activeTab}_${startDate || "all"}_to_${endDate || "all"}.pdf`,
                 getStatus: getTaskStatusLabel,
                 startDateLabel: "Due Date",
+                includeTargetDate: true,
                 isCancelled,
                 onProgress: (stage, done, total) => {
                     if (!isCancelled()) setExportProgress(total ? `${done}/${total}` : "Preparing…")
@@ -351,12 +406,16 @@ export default function DelegatedTask() {
         const isNotDone = t.db_status !== 'Yes' || t.db_status === 'pending_approval';
         if (t.given_by_username === 'Abhishek Agrawal (MD)') {
             const dStr = t.task_start_date ? t.task_start_date.substring(0, 10) : null;
-            return isNotDone && dStr === todayStr;
+            const targetStr = t.target_date ? t.target_date.substring(0, 10) : null;
+            const isDueWindow = targetStr
+                ? (!dStr || dStr <= todayStr) && targetStr >= todayStr
+                : dStr === todayStr;
+            return isNotDone && isDueWindow;
         }
         return isNotDone;
     };
     const isOverdueStatus = (t) => {
-        const dStr = t.task_start_date ? t.task_start_date.substring(0, 10) : null;
+        const dStr = getEffectiveDueDateStr(t);
         return t.db_status !== 'Yes' && t.db_status !== 'pending_approval' && dStr && dStr < todayStr;
     };
 
@@ -398,7 +457,13 @@ export default function DelegatedTask() {
 
     const formatDate = (dateString) => {
         if (!dateString) return "-"
+        const raw = String(dateString).trim()
+        if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+            const [year, month, day] = raw.split('-')
+            return `${day}/${month}/${year}`
+        }
         const d = new Date(dateString)
+        if (isNaN(d.getTime())) return "-"
         const day = String(d.getDate()).padStart(2, '0')
         const month = String(d.getMonth() + 1).padStart(2, '0')
         const year = d.getFullYear()
@@ -529,6 +594,7 @@ export default function DelegatedTask() {
                                         <th className="px-6 py-4">Status</th>
                                         <th className="px-6 py-4">Frequency</th>
                                         <th className="px-6 py-4">Due Date</th>
+                                        <th className="px-6 py-4">Target Date</th>
                                         <th className="px-6 py-4">Assignee</th>
                                         <th className="px-6 py-4">Assigned By</th>
                                         <th className="px-6 py-4 min-w-[300px]">Task Details</th>
@@ -541,7 +607,7 @@ export default function DelegatedTask() {
                                 <tbody className="divide-y divide-gray-100">
                                     {loading ? (
                                         <tr>
-                                            <td colSpan="10" className="px-6 py-10 text-center">
+                                            <td colSpan={activeMainTab === 'delegated' && activeTab === 'pending' ? 12 : 11} className="px-6 py-10 text-center">
                                                 <div className="flex items-center justify-center gap-2 text-gray-400">
                                                     <Loader2 className="h-4 w-4 animate-spin" />
                                                     Loading tasks...
@@ -550,7 +616,7 @@ export default function DelegatedTask() {
                                         </tr>
                                     ) : currentItems.length === 0 ? (
                                         <tr>
-                                            <td colSpan="10" className="px-6 py-10 text-center text-gray-400">
+                                            <td colSpan={activeMainTab === 'delegated' && activeTab === 'pending' ? 12 : 11} className="px-6 py-10 text-center text-gray-400">
                                                 No tasks found in this category.
                                             </td>
                                         </tr>
@@ -599,6 +665,50 @@ export default function DelegatedTask() {
                                                 </td>
                                                 <td className="px-6 py-4 text-gray-600 font-medium whitespace-nowrap">
                                                     {formatDate(task.task_start_date)}
+                                                </td>
+                                                <td className="px-6 py-4 text-gray-600 font-medium whitespace-nowrap">
+                                                    {editingTargetId === task.task_id ? (
+                                                        <div className="flex items-center gap-1.5">
+                                                            <input
+                                                                type="date"
+                                                                value={editingTargetDate}
+                                                                min={task.task_start_date ? task.task_start_date.substring(0, 10) : undefined}
+                                                                onChange={(e) => setEditingTargetDate(e.target.value)}
+                                                                className="h-8 px-2 text-xs bg-white border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#991B1B]"
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleSaveTargetDate(task)}
+                                                                disabled={processingId === task.task_id}
+                                                                className="p-1 text-green-700 hover:bg-green-50 rounded"
+                                                                title="Save target date"
+                                                            >
+                                                                <Check className="h-3.5 w-3.5" />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => { setEditingTargetId(null); setEditingTargetDate("") }}
+                                                                className="p-1 text-gray-400 hover:bg-gray-100 rounded"
+                                                                title="Cancel"
+                                                            >
+                                                                <X className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        </div>
+                                                    ) : (
+                                                        <div className="flex items-center gap-1.5">
+                                                            <span>{formatDate(task.target_date)}</span>
+                                                            {canEditTargetDate(task) && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleStartEditTargetDate(task)}
+                                                                    className="p-1 text-gray-400 hover:text-[#991B1B] hover:bg-red-50 rounded transition-colors"
+                                                                    title="Edit target date"
+                                                                >
+                                                                    <Pencil className="h-3 w-3" />
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </td>
                                                 <td className="px-6 py-4">
                                                     <div className="text-sm font-semibold text-gray-900">{task.name}</div>
@@ -687,9 +797,51 @@ export default function DelegatedTask() {
                                                 <span className="inline-flex items-center px-2 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-gray-100 text-gray-600 border border-gray-200 ml-2 whitespace-nowrap">
                                                     {task.freq}
                                                 </span>
-                                                <div className="flex items-center gap-1.5 text-xs font-bold text-gray-600">
-                                                    <CalendarIcon className="h-3.5 w-3.5 text-[#991B1B]" />
-                                                    {formatDate(task.task_start_date)}
+                                                <div className="flex flex-col items-end gap-0.5 text-xs font-bold text-gray-600">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <CalendarIcon className="h-3.5 w-3.5 text-[#991B1B]" />
+                                                        {formatDate(task.task_start_date)}
+                                                    </div>
+                                                    {editingTargetId === task.task_id ? (
+                                                        <div className="flex items-center gap-1 mt-1">
+                                                            <input
+                                                                type="date"
+                                                                value={editingTargetDate}
+                                                                min={task.task_start_date ? task.task_start_date.substring(0, 10) : undefined}
+                                                                onChange={(e) => setEditingTargetDate(e.target.value)}
+                                                                className="h-7 px-1.5 text-[11px] bg-white border border-gray-300 rounded"
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleSaveTargetDate(task)}
+                                                                disabled={processingId === task.task_id}
+                                                                className="p-1 text-green-700 bg-green-50 rounded"
+                                                            >
+                                                                <Check className="h-3 w-3" />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => { setEditingTargetId(null); setEditingTargetDate("") }}
+                                                                className="p-1 text-gray-500 bg-gray-100 rounded"
+                                                            >
+                                                                <X className="h-3 w-3" />
+                                                            </button>
+                                                        </div>
+                                                    ) : (task.target_date || canEditTargetDate(task)) && (
+                                                        <div className="flex items-center gap-1 text-[10px] font-semibold text-gray-500">
+                                                            <span>Target: {formatDate(task.target_date)}</span>
+                                                            {canEditTargetDate(task) && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleStartEditTargetDate(task)}
+                                                                    className="p-0.5 text-gray-400 hover:text-[#991B1B]"
+                                                                    title="Edit target date"
+                                                                >
+                                                                    <Pencil className="h-3 w-3" />
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
 
